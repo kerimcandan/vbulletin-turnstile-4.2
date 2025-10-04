@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+
+<product productid="turnstile_vb3" active="1">
+	<title>Cloudflare Turnstile for Human Verification</title>
+	<description>Cloudflare Turnstile driver for vBulletin 3.8 Human Verification</description>
+	<version>1.0.0</version>
+	<url>https://kerimcandan.com/cloudflare-turnstile-vbulletin-3-8-x-integration/</url>
+	<versioncheckurl />
+	<dependencies>
+		<dependency dependencytype="vbulletin" minversion="3.0.0" maxversion="4.5.0" />
+	</dependencies>
+	<codes>
+		<code version="1.0.0">
+			<installcode><![CDATA[
+if ($vbulletin->options['hv_type'] == 'Turnstile')
+{
+    // normalize capitalization
+    $db->query_write("UPDATE " . TABLE_PREFIX . "setting SET `value` = 'Turnstile' WHERE `varname` = 'hv_type'");
+    $rebuild['options'] = true;
+}
+]]></installcode>
+			<uninstallcode><![CDATA[
+if ($vbulletin->options['hv_type'] == 'Turnstile')
+{
+    $db->query_write("UPDATE " . TABLE_PREFIX . "setting SET `value` = 0 WHERE `varname` = 'hv_type'");
+}
+]]></uninstallcode>
+		</code>
+	</codes>
+	<templates>
+		<template name="humanverify_turnstile" templatetype="template" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[
+<div class="blockrow">
+	<label for="hash">{vb:rawphrase image_verification}</label>
+
+	<input id="hash" type="hidden" name="{vb:raw var_prefix}[hash]" value="{vb:raw humanverify.hash}" />
+
+	<vb:if condition="$humanverify['load_js']">
+		<script type="text/javascript" src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+	</vb:if>
+
+	<div id="turnstile_block">
+		<div class="cf-turnstile"
+			 data-sitekey="{vb:raw humanverify.publickey}"
+			 data-theme="{vb:raw humanverify.theme}"
+			 data-size="{vb:raw humanverify.size}"></div>
+	</div>
+
+	<noscript>
+		<div style="margin:6px 0; font-size:12px;">
+			JavaScript erforderlich für die Verifizierung.
+		</div>
+	</noscript>
+</div>
+]]></template>
+	</templates>
+	<plugins>
+		<plugin active="1" executionorder="4">
+			<title>Turnstile Test Page (AdminCP)</title>
+			<hookname>admin_global</hookname>
+			<phpcode><![CDATA[// AdminCP: /admincp/verify.php?do=turnstile_vb3_test_display
+if (!function_exists('vb_turnstile_admin_test_page')) {
+function vb_turnstile_admin_test_page() {
+    global $vbulletin, $vbphrase;
+
+    if (!can_administer('canadminsettings')) { print_cp_no_permission(); }
+
+    // Güvenli include
+    @require_once(DIR . '/includes/class_humanverify.php');
+    @require_once(DIR . '/includes/class_humanverify_turnstile.php');
+
+    $site = trim($vbulletin->options['hv_turnstile_sitekey']);
+    $sec  = trim($vbulletin->options['hv_turnstile_secret']);
+
+    print_cp_header($vbphrase['human_verification_manager']);
+    print_form_header('verify', 'turnstile_vb3_test_verify');
+    print_table_header('Cloudflare Turnstile Test');
+
+    // Basit konfigürasyon kontrolü
+    $errs = array();
+    if ($site === '') $errs[] = 'Missing Site Key (hv_turnstile_sitekey)';
+    if ($sec  === '') $errs[] = 'Missing Secret Key (hv_turnstile_secret)';
+
+    if ($errs) {
+        foreach ($errs as $m) { print_description_row('<span style="color:red">'.$m.'</span>'); }
+        print_table_footer();
+        print_cp_footer(); // exit
+    }
+
+    // Ham widget + gizli input + Verify butonu
+    $html = '
+      <div id="ts-slot" style="margin:8px 0; min-height:70px;"></div>
+      <input type="hidden" name="cf-turnstile-response" id="cf-turnstile-response" value="" />
+      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=ts_onload" async defer></script>
+      <script>
+        function ts_onload(){
+          try{
+            turnstile.render("#ts-slot", {
+              sitekey: "'.htmlspecialchars($site).'",
+              callback: function(t){ var i=document.getElementById("cf-turnstile-response"); if(i) i.value=t||""; },
+              "expired-callback": function(){ var i=document.getElementById("cf-turnstile-response"); if(i) i.value=""; },
+              "error-callback": function(){ var i=document.getElementById("cf-turnstile-response"); if(i) i.value=""; }
+            });
+          }catch(e){}
+        }
+      </script>
+      <input type="submit" class="button" value="Verify" />
+    ';
+    print_description_row($html);
+    print_table_footer();
+    print_cp_footer(); // exit
+}
+}
+
+if (!function_exists('vb_turnstile_admin_test_verify')) {
+function vb_turnstile_admin_test_verify() {
+    global $vbulletin, $vbphrase;
+
+    if (!can_administer('canadminsettings')) { print_cp_no_permission(); }
+
+    @require_once(DIR . '/includes/class_humanverify.php');
+    @require_once(DIR . '/includes/class_humanverify_turnstile.php');
+
+    // Token al
+    $vbulletin->input->clean_array_gpc('p', array('cf-turnstile-response' => TYPE_STR));
+    $token = trim($vbulletin->GPC['cf-turnstile-response']);
+
+    print_cp_header($vbphrase['human_verification_manager']);
+    print_form_header('verify', '');
+    print_table_header('Cloudflare Turnstile Test — Result');
+
+    if ($token === '') {
+        print_description_row('<span style="color:red;font-weight:bold">No token posted. Please complete the widget.</span>');
+        print_table_footer();
+        print_cp_footer(); // exit
+    }
+
+    $hv = new vB_HumanVerify_Turnstile($vbulletin);
+    // Hash vB akışında zorunlu alan; test için dummy bir hash veriyoruz
+    $ok = $hv->verify_token(array('hash' => md5(uniqid("", true))));
+
+    if ($ok) {
+        print_description_row('<span style="color:green;font-weight:bold">Verification Succeeded.</span>');
+    } else {
+        print_description_row('<span style="color:red;font-weight:bold">Verification Failed.</span>');
+    }
+
+    print_table_footer();
+    print_cp_footer(); // exit
+}
+}
+
+// Router
+$do = isset($_GET['do']) ? $_GET['do'] : '';
+if ($do === 'turnstile_vb3_test_display') {
+    vb_turnstile_admin_test_page();
+} else if ($do === 'turnstile_vb3_test_verify') {
+    vb_turnstile_admin_test_verify();
+}]]></phpcode>
+		</plugin>
+		<plugin active="1" executionorder="4">
+			<title>Turnstile Settings UI</title>
+			<hookname>admin_humanverify_intro_output</hookname>
+			<phpcode><![CDATA[
+if ($vbulletin->options['hv_type'] == 'Turnstile')
+{
+    print_form_header('verify', 'updateoptions');
+    print_table_header($vbphrase['turnstile_verification_options']);
+
+    foreach($cache AS $setting)
+    {
+        if (preg_match('#^hv_turnstile_#si', $setting['varname']))
+        {
+            print_setting_row($setting, $settingphrase);
+        }
+    }
+    print_submit_row($vbphrase['save']);
+}
+            ]]></phpcode>
+		</plugin>
+		<plugin active="1" executionorder="4">
+			<title>Add Turnstile Option</title>
+			<hookname>admin_humanverify_intro_setting</hookname>
+			<phpcode><![CDATA[
+$settingphrase['setting_hv_type_desc'] .= $settingphrase['setting_hv_type_turnstile_desc'];
+$thesetting['optioncode'] .= "\nTurnstile|Cloudflare Turnstile";
+            ]]></phpcode>
+		</plugin>
+		<plugin active="1" executionorder="4">
+			<title><![CDATA[Add Turnstile Phrases & Settings]]></title>
+			<hookname>admin_humanverify_intro_start</hookname>
+			<phpcode><![CDATA[
+$getsettings[] = 'hv_turnstile_sitekey';
+$getsettings[] = 'hv_turnstile_secret';
+$getsettings[] = 'hv_turnstile_theme';
+$getsettings[] = 'hv_turnstile_size';
+
+$varnames[] = 'setting_hv_turnstile_sitekey_title';
+$varnames[] = 'setting_hv_turnstile_sitekey_desc';
+$varnames[] = 'setting_hv_turnstile_secret_title';
+$varnames[] = 'setting_hv_turnstile_secret_desc';
+$varnames[] = 'setting_hv_turnstile_theme_title';
+$varnames[] = 'setting_hv_turnstile_theme_desc';
+$varnames[] = 'setting_hv_turnstile_size_title';
+$varnames[] = 'setting_hv_turnstile_size_desc';
+$varnames[] = 'setting_hv_type_turnstile_desc';
+            ]]></phpcode>
+		</plugin>
+	</plugins>
+	<phrases>
+		<phrasetype name="Control Panel Options" fieldname="cpoption">
+			<phrase name="turnstile" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Cloudflare Turnstile]]></phrase>
+		</phrasetype>
+		<phrasetype name="Error Messages" fieldname="error">
+			<phrase name="humanverify_turnstile_noanswer" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[You need to complete the human verification.]]></phrase>
+			<phrase name="humanverify_turnstile_secret" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Human verification unsuccessful due to missing or incorrect Turnstile secret. Contact the admin.]]></phrase>
+			<phrase name="humanverify_turnstile_unreachable" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Turnstile could not be verified due to server issues. Please try again later.]]></phrase>
+			<phrase name="humanverify_turnstile_wronganswer" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[You need to pass the human verification challenge before proceeding.]]></phrase>
+		</phrasetype>
+		<phrasetype name="GLOBAL" fieldname="global">
+			<phrase name="turnstile_verification" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Human Verification]]></phrase>
+		</phrasetype>
+		<phrasetype name="vBulletin Settings" fieldname="vbsettings">
+			<phrase name="setting_hv_turnstile_secret_desc" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Secret key provided by Cloudflare Turnstile. Keep this private.]]></phrase>
+			<phrase name="setting_hv_turnstile_secret_title" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Turnstile Secret Key]]></phrase>
+			<phrase name="setting_hv_turnstile_sitekey_desc" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Site key provided by <a href="https://developers.cloudflare.com/turnstile/" target="_blank">Cloudflare Turnstile</a>.]]></phrase>
+			<phrase name="setting_hv_turnstile_sitekey_title" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Turnstile Site Key]]></phrase>
+			<phrase name="setting_hv_turnstile_size_desc" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[normal or compact.]]></phrase>
+			<phrase name="setting_hv_turnstile_size_title" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Widget Size]]></phrase>
+			<phrase name="setting_hv_turnstile_theme_desc" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Choose light or dark widget theme.]]></phrase>
+			<phrase name="setting_hv_turnstile_theme_title" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Widget Theme]]></phrase>
+			<phrase name="setting_hv_type_turnstile_desc" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[<div style="font-weight:bold; margin-top:1em"><a href="https://developers.cloudflare.com/turnstile/" target="_blank">Cloudflare Turnstile</a> Verification</div>
+<div>reCAPTCHA-free, privacy-first human verification.</div>
+<a href="verify.php?do=turnstile_vb3_test_display">Click here to test connection</a>]]></phrase>
+			<phrase name="turnstile_verification_options" date="1737043200" username="kerimcandan" version="1.0.0"><![CDATA[Cloudflare Turnstile Options]]></phrase>
+		</phrasetype>
+	</phrases>
+	<options>
+		<settinggroup name="turnstile" displayorder="0">
+			<setting varname="hv_turnstile_sitekey" displayorder="50">
+				<datatype>free</datatype>
+			</setting>
+			<setting varname="hv_turnstile_secret" displayorder="55">
+				<datatype>free</datatype>
+			</setting>
+			<setting varname="hv_turnstile_theme" displayorder="65">
+				<datatype>free</datatype>
+				<optioncode>radio:piped
+light|Light
+dark|Dark</optioncode>
+				<defaultvalue>light</defaultvalue>
+			</setting>
+			<setting varname="hv_turnstile_size" displayorder="70">
+				<datatype>free</datatype>
+				<optioncode>radio:piped
+normal|Normal
+compact|Compact</optioncode>
+				<defaultvalue>normal</defaultvalue>
+			</setting>
+		</settinggroup>
+	</options>
+	<helptopics>
+	</helptopics>
+	<cronentries>
+	</cronentries>
+	<faqentries>
+	</faqentries>
+</product>
